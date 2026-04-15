@@ -1,15 +1,45 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "py-track-time-cli"
+name = "track-time-cli"
 version = "0.1.0"
+description = "A small command-line time tracker with sheets, notes, and Rich-formatted output."
+readme = "README.md"
+authors = [{ name = "Cris Mihalache", email = "f3rnox42@gmail.com" }]
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE.md"]
+keywords = ["cli", "time-tracking", "typer", "rich"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Office/Business :: Scheduling",
+]
 dependencies = [
-  "rich>=14.00",
+  "rich>=14.0.0",
   "typer>=0.24.0",
   "humanize>=4.15.0",
-  "dateparser>=1.3.0"
+  "dateparser>=1.3.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/f3rnox/py-track-time-cli"
+Repository = "https://github.com/f3rnox/py-track-time-cli"
+Issues = "https://github.com/f3rnox/py-track-time-cli/issues"
 
 [project.scripts]
 tt = "track_time_cli:app"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["track_time_cli", "console", "db", "utils"]
