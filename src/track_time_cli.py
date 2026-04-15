@@ -12,7 +12,11 @@ from console import Console
 from db import DB, SheetEntry, SheetNote
 from utils import get_human_ts_delta, get_sheet_duration
 
-app = typer.Typer()
+app = typer.Typer(
+    help="Track time from the command line.",
+    no_args_is_help=False,
+    rich_markup_mode="rich",
+)
 app_dir = Path.home() / ".track-time-cli"
 app_dir.mkdir(exist_ok=True)
 
@@ -24,6 +28,7 @@ c = Console()
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context):
+    """Show the currently running time entry, if any."""
     if ctx.invoked_subcommand is not None:
         return
 
@@ -43,7 +48,7 @@ def main(ctx: typer.Context):
 
     for n in active_sheet_entry["notes"]:
         since = get_human_ts_delta(n["mts"])
-        c.print(f"[green]{since} ago[/green][blue]: {n['text']}")
+        c.print(f"  [green]{since} ago[/green] [blue]{n['text']}[/blue]")
 
 
 def _fmt_entry_time(ts: float) -> str:
@@ -59,7 +64,19 @@ def _fmt_entry_time(ts: float) -> str:
         return dt.strftime("%b %d %I:%M %p")
 
 
+def _parse_at(at: Optional[str]) -> Optional[datetime]:
+    if at is None:
+        return datetime.now()
+    parsed = dateparser.parse(at)
+    if not parsed:
+        c.print_error(f"Could not parse time [bold]'{at}'[/bold]")
+        return None
+    return parsed
+
+
+@app.command("list")
 def list_command():
+    """List all entries on the active time sheet."""
     active_sheet = db.active_sheet()
 
     if not active_sheet:
@@ -70,7 +87,7 @@ def list_command():
 
     if not entries:
         c.print(
-            f"[yellow]No entries in sheet [bold]{active_sheet['name']}[/bold][/yellow]"
+            f"[yellow]No entries on sheet [bold]{active_sheet['name']}[/bold][/yellow]"
         )
         return
 
@@ -89,7 +106,8 @@ def list_command():
     t.add_column("Description", style="bold")
     t.add_column("Notes", style="dim")
 
-    total_duration = 0.0
+    completed_duration = 0.0
+    running_duration = 0.0
     now_ts = datetime.now().timestamp()
 
     for i, entry in enumerate(entries, 1):
@@ -97,8 +115,10 @@ def list_command():
         end_ts = now_ts if is_active else entry["end"]
         duration = end_ts - entry["start"]
 
-        if not is_active:
-            total_duration += duration
+        if is_active:
+            running_duration += duration
+        else:
+            completed_duration += duration
 
         start_str = _fmt_entry_time(entry["start"])
         end_str = (
@@ -128,12 +148,33 @@ def list_command():
 
     c.print(t)
 
-    if total_duration > 0:
-        total_human = humanize.naturaldelta(total_duration)
-        c.print(f"  [dim]total:[/dim] [yellow bold]{total_human}[/yellow bold]")
+    parts = []
+    if completed_duration > 0:
+        parts.append(
+            f"[dim]completed:[/dim] [yellow bold]{humanize.naturaldelta(completed_duration)}[/yellow bold]"
+        )
+    if running_duration > 0:
+        parts.append(
+            f"[dim]running:[/dim] [green bold]{humanize.naturaldelta(running_duration)}[/green bold]"
+        )
+    total = completed_duration + running_duration
+    if total > 0:
+        parts.append(
+            f"[dim]total:[/dim] [cyan bold]{humanize.naturaldelta(total)}[/cyan bold]"
+        )
+    if parts:
+        c.print("  " + "  ".join(parts))
 
 
-def in_command(description: Annotated[str, typer.Argument()], at: Optional[str] = None):
+@app.command("in")
+def in_command(
+    description: Annotated[str, typer.Argument(help="What you are working on.")],
+    at: Annotated[
+        Optional[str],
+        typer.Option(help="Start time (natural language, e.g. '10 minutes ago')."),
+    ] = None,
+):
+    """Check in and start tracking time on the active sheet."""
     active_sheet = db.active_sheet()
 
     if active_sheet is None:
@@ -143,13 +184,15 @@ def in_command(description: Annotated[str, typer.Argument()], at: Optional[str] 
     active_sheet_entry = db.active_sheet_active_entry()
 
     if active_sheet_entry:
-        c.print(f"Already checked into time sheet {active_sheet['name']}")
+        elapsed = get_human_ts_delta(active_sheet_entry["start"])
+        c.print_error(
+            f"Already checked in on [bold]{active_sheet['name']}[/bold] "
+            f"for {elapsed} ([bold]{active_sheet_entry['description']}[/bold])"
+        )
         return
 
-    final_at = dateparser.parse(at) if at else datetime.now()
-
+    final_at = _parse_at(at)
     if not final_at:
-        c.print_error("Failed to parse at argument")
         return
 
     entry = SheetEntry(
@@ -158,10 +201,22 @@ def in_command(description: Annotated[str, typer.Argument()], at: Optional[str] 
 
     db.append_active_sheet_entry(entry)
 
-    c.print(f"Checked in at {final_at.time()}")
+    ts_str = final_at.strftime("%I:%M %p")
+    c.print(
+        f"[green]Checked in at[/green] [yellow]{ts_str}[/yellow] "
+        f"[dim]on[/dim] [cyan]{active_sheet['name']}[/cyan] "
+        f"[dim]|[/dim] [bold]{description}[/bold]"
+    )
 
 
-def out_command(at: Optional[str] = None):
+@app.command("out")
+def out_command(
+    at: Annotated[
+        Optional[str],
+        typer.Option(help="End time (natural language, e.g. '5 minutes ago')."),
+    ] = None,
+):
+    """Check out and stop tracking the active entry."""
     active_sheet = db.active_sheet()
 
     if active_sheet is None:
@@ -174,56 +229,111 @@ def out_command(at: Optional[str] = None):
         c.print_no_active_entry(active_sheet)
         return
 
-    final_at = dateparser.parse(at) if at else datetime.now()
-
+    final_at = _parse_at(at)
     if not final_at:
-        c.print_error("Failed to parse at argument")
+        return
+
+    if final_at.timestamp() < active_sheet_entry["start"]:
+        start_str = _fmt_entry_time(active_sheet_entry["start"])
+        c.print_error(f"End time cannot be before start time ({start_str})")
         return
 
     active_sheet_entry["end"] = final_at.timestamp()
     db.write()
 
-    c.print(f"Checked out at {final_at.time()}")
+    duration = active_sheet_entry["end"] - active_sheet_entry["start"]
+    ts_str = final_at.strftime("%I:%M %p")
+    c.print(
+        f"[green]Checked out at[/green] [yellow]{ts_str}[/yellow] "
+        f"[dim]after[/dim] [yellow]{humanize.naturaldelta(duration)}[/yellow] "
+        f"[dim]|[/dim] [bold]{active_sheet_entry['description']}[/bold]"
+    )
 
 
+@app.command("sheet")
 def sheet_command(
-    name: Annotated[str, typer.Argument()], delete: Optional[bool] = False
+    name: Annotated[str, typer.Argument(help="Name of the time sheet.")],
+    delete: Annotated[
+        bool,
+        typer.Option("--delete", "-d", help="Delete the named sheet."),
+    ] = False,
 ):
+    """Create, switch to, or delete a time sheet."""
     if delete:
-        if db.delete_sheet(name):
-            c.print(f"[green]Deleted sheet[/green] [blue]{name}[/blue]")
-        else:
-            c.print_error(f"No such sheet [blue]{name}[/blue]")
+        sheet = db.sheet(name)
+        if not sheet:
+            c.print_error(f"No sheet named [bold]{name}[/bold]")
+            return
 
+        entry_count = len(sheet["entries"])
+        if entry_count > 0:
+            confirm = typer.confirm(
+                f"Sheet '{name}' has {entry_count} "
+                f"{'entry' if entry_count == 1 else 'entries'}. Delete?"
+            )
+            if not confirm:
+                c.print("[dim]Cancelled[/dim]")
+                return
+
+        db.delete_sheet(name)
+
+        if db.data["active_sheet"] == name:
+            db.data["active_sheet"] = ""
+            db.write()
+
+        c.print(f"[green]Deleted sheet[/green] [cyan]{name}[/cyan]")
         return
 
-    if db.active_sheet() == name:
-        c.print_error(f"Time sheet [blue]{name}[/blue] already active")
+    active_sheet = db.active_sheet()
+    if active_sheet and active_sheet["name"] == name:
+        c.print(f"[yellow]Already on sheet[/yellow] [cyan bold]{name}[/cyan bold]")
         return
 
     if not db.has_sheet(name):
         db.append_sheet({"name": name, "entries": []})
-        c.print(f"[green]Created time sheet [blue]{name}[/blue][/green]")
+        c.print(f"[green]Created sheet[/green] [cyan]{name}[/cyan]")
 
     db.set_active_sheet(name)
-    c.print(f"[green]Switched to time sheet[/green] [blue]{name}[/blue]")
+    c.print(f"[green]Switched to sheet[/green] [cyan bold]{name}[/cyan bold]")
 
 
+@app.command("sheets")
 def sheets_command():
-    t = Table(box=box.MINIMAL)
-    t.add_column("Sheet", justify="right", style="yellow")
-    t.add_column("Entries", style="green")
-    t.add_column("Total Time", style="blue")
+    """List all time sheets."""
+    sheets = db.sheets()
 
-    for s in db.sheets():
+    if not sheets:
+        c.print("[yellow]No time sheets yet. Create one with [bold]tt sheet <name>[/bold][/yellow]")
+        return
+
+    active_name = db.data["active_sheet"]
+
+    t = Table(box=box.ROUNDED, header_style="bold", padding=(0, 1))
+    t.add_column("", justify="center", width=2, no_wrap=True)
+    t.add_column("Sheet", style="cyan", no_wrap=True)
+    t.add_column("Entries", justify="right", style="green", no_wrap=True)
+    t.add_column("Total Time", style="yellow", no_wrap=True)
+
+    for s in sheets:
+        is_active = s["name"] == active_name
+        marker = "[bold green]●[/bold green]" if is_active else ""
+        name_style = f"[bold cyan]{s['name']}[/bold cyan]" if is_active else s["name"]
         total = get_sheet_duration(s)
-        delta = humanize.naturaldelta(total) if total > 0 else "-"
-        t.add_row(s["name"], f"{len(s['entries'])}", delta)
+        delta = humanize.naturaldelta(total) if total > 0 else "[dim]-[/dim]"
+        t.add_row(marker, name_style, str(len(s["entries"])), delta)
 
     c.print(t)
 
 
-def note_command(text: Annotated[str, typer.Argument()]):
+@app.command("note")
+def note_command(
+    text: Annotated[str, typer.Argument(help="Note text to attach to the running entry.")],
+    at: Annotated[
+        Optional[str],
+        typer.Option(help="Timestamp for the note (natural language)."),
+    ] = None,
+):
+    """Add a note to the currently running entry."""
     active_sheet = db.active_sheet()
 
     if active_sheet is None:
@@ -236,17 +346,26 @@ def note_command(text: Annotated[str, typer.Argument()]):
         c.print_no_active_entry(active_sheet)
         return
 
-    mts = datetime.now()
+    mts = _parse_at(at)
+    if not mts:
+        return
+
     note = SheetNote(text=text, mts=mts.timestamp())
     active_sheet_entry["notes"].append(note)
     db.write()
 
+    ts_str = mts.strftime("%I:%M %p")
     c.print(
-        f"[green]Saved note at [yellow]{mts.time()}[/yellow][blue]: {note['text']}[/blue]"
+        f"[green]Note saved[/green] [dim]at[/dim] [yellow]{ts_str}[/yellow] "
+        f"[dim]|[/dim] [blue]{note['text']}[/blue]"
     )
 
 
-def edit_command(description: Annotated[str, typer.Argument()]):
+@app.command("edit")
+def edit_command(
+    description: Annotated[str, typer.Argument(help="New description for the active entry.")],
+):
+    """Edit the description of the currently running entry."""
     active_sheet = db.active_sheet()
 
     if active_sheet is None:
@@ -259,13 +378,18 @@ def edit_command(description: Annotated[str, typer.Argument()]):
         c.print_no_active_entry(active_sheet)
         return
 
+    old_desc = active_sheet_entry["description"]
     active_sheet_entry["description"] = description
     db.write()
 
-    c.print(f"[green]Edited active entry: [bold]{description}[/bold][/green]")
+    c.print(
+        f"[green]Updated entry:[/green] [dim]{old_desc}[/dim] [dim]→[/dim] [bold]{description}[/bold]"
+    )
 
 
+@app.command("resume")
 def resume_command():
+    """Resume the last completed entry as a new time entry."""
     active_sheet = db.active_sheet()
 
     if active_sheet is None:
@@ -275,37 +399,63 @@ def resume_command():
     active_sheet_entry = db.active_sheet_active_entry()
 
     if active_sheet_entry:
-        c.print_error(f"Already checked into time sheet {active_sheet['name']}")
+        c.print_error(
+            f"Already checked in on [bold]{active_sheet['name']}[/bold] "
+            f"([bold]{active_sheet_entry['description']}[/bold])"
+        )
+        return
+
+    if not active_sheet["entries"]:
+        c.print_error(
+            f"No prior entries on sheet [bold]{active_sheet['name']}[/bold] to resume"
+        )
         return
 
     last_entry = active_sheet["entries"][-1]
+    start = datetime.now()
+    entry = SheetEntry(
+        start=start.timestamp(),
+        end=None,
+        description=last_entry["description"],
+        notes=[],
+    )
 
-    if last_entry:
-        start = datetime.now()
-        start_ts = start.strftime("%B %d, %Y %I:%M %p")
-        entry = SheetEntry(
-            start=start.timestamp(),
-            end=None,
-            description=last_entry["description"],
-            notes=[],
-        )
+    active_sheet["entries"].append(entry)
+    db.write()
 
-        active_sheet["entries"].append(entry)
-        db.write()
-
-        c.print(f"[green]Checked in at[/green] [yellow]{start_ts}[/yellow]")
-    else:
-        c.print_error("No prior time sheet entry")
+    ts_str = start.strftime("%I:%M %p")
+    c.print(
+        f"[green]Resumed at[/green] [yellow]{ts_str}[/yellow] "
+        f"[dim]|[/dim] [bold]{last_entry['description']}[/bold]"
+    )
 
 
-app.command("list")(list_command)
-app.command("in")(in_command)
-app.command("out")(out_command)
-app.command("sheet")(sheet_command)
-app.command("sheets")(sheets_command)
-app.command("note")(note_command)
-app.command("resume")(resume_command)
-app.command("edit")(edit_command)
+@app.command("cancel")
+def cancel_command():
+    """Discard the currently running entry without saving."""
+    active_sheet = db.active_sheet()
+
+    if active_sheet is None:
+        c.print_no_active_sheet()
+        return
+
+    active_sheet_entry = db.active_sheet_active_entry()
+
+    if not active_sheet_entry:
+        c.print_no_active_entry(active_sheet)
+        return
+
+    desc = active_sheet_entry["description"]
+    elapsed = get_human_ts_delta(active_sheet_entry["start"])
+
+    active_sheet["entries"].remove(active_sheet_entry)
+    db.write()
+
+    c.print(
+        f"[yellow]Cancelled entry[/yellow] [dim]after[/dim] [yellow]{elapsed}[/yellow] "
+        f"[dim]|[/dim] [bold]{desc}[/bold]"
+    )
+
 
 if __name__ == "__main__":
     app()
