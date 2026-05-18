@@ -32,7 +32,7 @@ The CLI is installed as **`tt`**.
    tt out
    ```
 
-4. With no subcommand, `tt` shows the current running entry (if any):
+4. With no subcommand, `tt` shows the active sheet status, including the running entry or the most recent completed one:
 
    ```bash
    tt
@@ -48,7 +48,7 @@ State is stored under your home directory:
 
 | Command | Description |
 |--------|-------------|
-| `tt` | Show the active running entry and its notes, if any. |
+| `tt` | Show the active sheet status, current entry details, and recent notes when available. |
 | `tt in <description> [--at <time>]` | Check in on the active sheet. `--at` accepts natural language (e.g. `10 minutes ago`) via [dateparser](https://github.com/scrapinghub/dateparser). |
 | `tt out [--at <time>]` | Check out the running entry. |
 | `tt list` | List all entries on the active sheet with durations and totals. |

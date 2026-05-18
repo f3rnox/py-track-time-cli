@@ -10,7 +10,7 @@ from rich.table import Table
 
 from console import Console
 from db import DB, SheetEntry, SheetNote
-from utils import get_human_ts_delta, get_sheet_duration
+from utils import get_entry_duration, get_human_ts_delta, get_sheet_duration
 
 app = typer.Typer(
     help="Track time from the command line.",
@@ -28,7 +28,7 @@ c = Console()
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context):
-    """Show the currently running time entry, if any."""
+    """Show the current status of the active sheet."""
     if ctx.invoked_subcommand is not None:
         return
 
@@ -36,19 +36,63 @@ def main(ctx: typer.Context):
 
     if not active_sheet:
         c.print_no_active_sheet()
+        c.print("[dim]Create one with[/dim] [bold]tt sheet <name>[/bold]")
         return
 
     active_sheet_entry = db.active_sheet_active_entry()
+    entries = active_sheet["entries"]
+    completed_entries = [entry for entry in entries if entry["end"] is not None]
+    total_duration = get_sheet_duration(active_sheet)
+
+    status = Table(
+        box=box.ROUNDED,
+        title="[bold cyan]Status[/bold cyan]",
+        show_header=False,
+        padding=(0, 1),
+    )
+    status.add_column("Label", style="dim", no_wrap=True)
+    status.add_column("Value")
+    status.add_row("Sheet", f"[bold cyan]{active_sheet['name']}[/bold cyan]")
+    status.add_row("Entries", str(len(entries)))
+    status.add_row(
+        "Tracked",
+        humanize.naturaldelta(total_duration) if total_duration > 0 else "[dim]0 seconds[/dim]",
+    )
+
+    if active_sheet_entry:
+        status.add_row("Now", f"[bold]{active_sheet_entry['description']}[/bold]")
+        status.add_row("Started", _fmt_entry_time(active_sheet_entry["start"]))
+        status.add_row(
+            "Elapsed", f"[green]{humanize.naturaldelta(get_entry_duration(active_sheet_entry))}[/green]"
+        )
+        status.add_row("Notes", str(len(active_sheet_entry.get("notes", []))))
+    else:
+        status.add_row("Now", "[yellow]idle[/yellow]")
+        if completed_entries:
+            last_entry = completed_entries[-1]
+            status.add_row("Last", f"[bold]{last_entry['description']}[/bold]")
+            status.add_row("Ended", _fmt_entry_time(last_entry["end"]))
+            status.add_row(
+                "Duration", humanize.naturaldelta(get_entry_duration(last_entry))
+            )
+        else:
+            status.add_row("Last", "[dim]No entries yet[/dim]")
+
+    c.print(status)
 
     if not active_sheet_entry:
-        c.print_no_active_entry(active_sheet)
+        c.print("[dim]Start tracking with[/dim] [bold]tt in \"What you're working on\"[/bold]")
         return
 
+    c.print("")
     c.print_running(active_sheet_entry)
 
-    for n in active_sheet_entry["notes"]:
-        since = get_human_ts_delta(n["mts"])
-        c.print(f"  [green]{since} ago[/green] [blue]{n['text']}[/blue]")
+    notes = active_sheet_entry.get("notes", [])
+    if notes:
+        c.print("[dim]Recent notes[/dim]")
+        for n in notes:
+            since = get_human_ts_delta(n["mts"])
+            c.print(f"  [green]{since} ago[/green] [blue]{n['text']}[/blue]")
 
 
 def _fmt_entry_time(ts: float) -> str:
